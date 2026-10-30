@@ -45,7 +45,7 @@ const stable = value => {
 export const inventoryHash = clients => digest(stable([...inventory(clients).values()].sort((a,b)=>a.name.localeCompare(b.name))));
 const same=(a,b)=>JSON.stringify(stable(a))===JSON.stringify(stable(b));
 // Compare owned fields, while retaining any unexposed fields returned by the engine.
-function matches(actual,expected) {
+export function matches(actual,expected) {
   return actual && Object.entries(expected).every(([key,value]) => same(actual[key],value));
 }
 export function planProfiles(profiles, clients) {
@@ -71,7 +71,7 @@ export function planProfiles(profiles, clients) {
   for(const c of clients)if(c.name.startsWith(PREFIX)&&!desired.has(c.name))actions.push({type:'delete',name:c.name,before:c,after:null});
   return actions;
 }
-async function checkedPlan(profiles,clients,engine) {
+export async function checkedPlan(profiles,clients,engine) {
   profiles=validateProfiles(profiles);
   if(profiles.some(p=>p.blockedServices.length)) {
     if(typeof engine.listServices!=='function')throw new ControlError('engine_capability','Blocked-service catalogue required',503);

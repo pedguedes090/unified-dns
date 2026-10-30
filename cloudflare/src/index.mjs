@@ -1,7 +1,8 @@
 import { ControlError, applyRules, makeEngine, preview } from './control.mjs';
 import { ConfigStore } from './store.mjs';
-import { applyProfiles, previewProfiles } from './profiles.mjs';
+import { previewProfiles } from './profiles.mjs';
 import { reconcile } from './reconcile.mjs';
+import {startProfileJob,stepProfileJob,cancelProfileJob,jobSummary} from './profile-jobs.mjs';
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
 async function authorized(request, token) {
@@ -41,12 +42,30 @@ export async function handle(request, env, fetcher = fetch) {
   if (!await authorized(request, env.ADMIN_TOKEN)) return json({ error: 'Unauthorized' }, 401);
   if (request.method !== 'GET' && request.headers.has('Origin') && request.headers.get('Origin') !== url.origin) return json({ error: 'Cross-origin write refused' }, 403);
   if (!env.CONFIG_DB) return json({ error: 'Persistent config store not configured' }, 503);
-  if(request.method==='POST'&&['/api/sync/apply','/api/profiles/apply','/api/reconcile'].includes(url.pathname)&&env.ENABLE_ENGINE_WRITES!=='true')return json({error:'Engine writes are disabled until release verification'},503);
+  if(request.method==='POST'&&(['/api/sync/apply','/api/profiles/apply','/api/reconcile'].includes(url.pathname)||/^\/api\/profile-jobs\/[^/]+\/(step|cancel)$/.test(url.pathname))&&env.ENABLE_ENGINE_WRITES!=='true')return json({error:'Engine writes are disabled until release verification'},503);
   const store = new ConfigStore(env.CONFIG_DB);
   const siftEngine = () => makeEngine(env.SIFT_BASE_URL, env.SIFT_ADMIN_USER, env.SIFT_ADMIN_PASSWORD, fetcher);
   const engines = () => ({ sift: siftEngine(),
     adguard: makeEngine(env.ADGUARD_BASE_URL, env.ADGUARD_ADMIN_USER, env.ADGUARD_ADMIN_PASSWORD, fetcher) });
   try {
+    const jobResponse=job=>json(job,job.state==='manual_review'?409:['applied','rolled_back'].includes(job.state)?200:202);
+    if(url.pathname==='/api/profile-jobs/active'&&request.method==='GET')return json(jobSummary(await store.activeJob()));
+    const jobRoute=url.pathname.match(/^\/api\/profile-jobs\/([a-f0-9-]{36})(?:\/(step|cancel))?$/);
+    if(jobRoute) {
+      const [,id,action]=jobRoute;
+      if(!action&&request.method==='GET'){
+        const job=await store.jobAt(id);if(!job)throw new ControlError('job_missing','Profile job not found',404);return json(jobSummary(job));
+      }
+      if(action&&request.method==='POST'){
+        const body=await bodyJSON(request);
+        if(!Number.isSafeInteger(body.expectedVersion)||body.expectedVersion<1)throw new ControlError('job_version','expectedVersion required');
+        if(action==='cancel'){
+          if(body.confirm!==true)throw new ControlError('confirmation','confirm:true required for profile rollback');
+          return jobResponse(await cancelProfileJob(store,id,body.expectedVersion));
+        }
+        return jobResponse(await stepProfileJob(store,engines(),id,body.expectedVersion));
+      }
+    }
     if(url.pathname==='/api/applied' && request.method==='GET')return json({rules:await store.appliedRules(),profiles:await store.appliedProfiles()});
     if(url.pathname==='/api/reconcile' && request.method==='POST') {
       const body=await bodyJSON(request);if(body.confirm!==true)throw new ControlError('confirmation','confirm:true is required to restore approved configuration');
@@ -64,12 +83,7 @@ export async function handle(request, env, fetcher = fetch) {
     }
     if(url.pathname==='/api/profiles/apply' && request.method==='POST') {
       const body=await bodyJSON(request);
-      return await store.withLease(async()=>{
-        const current=await store.currentProfiles();if(!current||current.id!==body.revision)throw new ControlError('revision','Profiles preview revision is stale',409);
-        const guarded=await store.fenceEngines(engines());
-        const result=await applyProfiles(current.profiles,body.expectedHash,guarded.sift);
-        await store.auditProfiles(current.id,result);return json(result,result.state==='applied'?200:502);
-      });
+      return jobResponse(await startProfileJob(store,engines(),body.revision,body.expectedHash));
     }
     if (url.pathname === '/api/engines' && request.method === 'GET') {
       const backends = engines();
@@ -101,6 +115,7 @@ export async function handle(request, env, fetcher = fetch) {
     if (url.pathname === '/api/sync/apply' && request.method === 'POST') {
       const body = await bodyJSON(request);
       return await store.withLease(async () => {
+        await store.assertNoActiveJob();
         const current = await store.current(); if (!current || current.id !== body.revision) throw new ControlError('revision', 'Preview revision is stale', 409);
         const guarded = await store.fenceEngines(engines());
         const result = await applyRules(current.config, body.expectedHashes, guarded);

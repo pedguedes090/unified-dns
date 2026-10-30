@@ -80,6 +80,7 @@ export class ConfigStore {
     if ((before?.id ?? null) !== expectedId) throw new ControlError('revision', 'Config revision changed', 409);
     const hash = await digest(config);
     if (before?.digest === hash) return before;
+    await this.pruneHistory();
     const row = await this.db.prepare('INSERT INTO config_revisions(payload, digest, created_at) VALUES (?, ?, ?) RETURNING id').bind(JSON.stringify(config), hash, this.clock()).first();
     // Atomic CAS also protects against a stalled lease holder waking after expiry.
     const update = await this.db.prepare('UPDATE config_head SET revision = ? WHERE singleton = 1 AND revision IS ? AND EXISTS (SELECT 1 FROM control_lease WHERE singleton=1 AND owner=? AND expires_at>?)').bind(row.id, expectedId, this.leaseOwner, this.clock()).run();
@@ -92,6 +93,7 @@ export class ConfigStore {
   async recordRun(table, pointer, revision, result) {
     // table/pointer are internal literals only, never request parameters.
     await this.checkLease();
+    await this.pruneHistory();
     const id=crypto.randomUUID(), now=this.clock();
     const statements=[this.db.prepare(`INSERT INTO ${table}(id,revision,state,evidence,created_at) SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM control_lease WHERE singleton=1 AND owner=? AND expires_at>?)`).bind(id,revision,result.state,JSON.stringify(result),now,this.leaseOwner,now)];
     if(result.state==='applied')statements.push(this.db.prepare(`UPDATE applied_state SET ${pointer}=? WHERE singleton=1 AND EXISTS (SELECT 1 FROM ${table} WHERE id=?)`).bind(revision,id));
@@ -107,6 +109,7 @@ export class ConfigStore {
     const profiles=validateProfiles(value),before=await this.currentProfiles();
     if((before?.id??null)!==expectedId)throw new ControlError('revision','Profiles revision changed',409);
     const hash=await digest(profiles);if(before?.digest===hash)return before;
+    await this.pruneHistory();
     const row=await this.db.prepare('INSERT INTO profile_revisions(payload,digest,created_at) VALUES(?,?,?) RETURNING id').bind(JSON.stringify(profiles),hash,this.clock()).first();
     const update=await this.db.prepare('UPDATE profile_head SET revision=? WHERE singleton=1 AND revision IS ? AND EXISTS (SELECT 1 FROM control_lease WHERE singleton=1 AND owner=? AND expires_at>?)').bind(row.id,expectedId,this.leaseOwner,this.clock()).run();
     if(update.meta.changes!==1)throw new ControlError('revision','Profiles revision changed',409);
@@ -122,5 +125,63 @@ export class ConfigStore {
   async appliedProfiles() {
     const row=await this.db.prepare('SELECT r.id,r.payload FROM applied_state s JOIN profile_revisions r ON s.profiles_revision=r.id WHERE s.singleton=1').first();
     return row?{id:row.id,profiles:JSON.parse(row.payload)}:null;
+  }
+  jobRow(row) { return row ? {...row,payload:JSON.parse(row.payload)} : null; }
+  async activeJob() {
+    return this.jobRow(await this.db.prepare('SELECT j.* FROM profile_job_head h JOIN profile_jobs j ON h.job=j.id WHERE h.singleton=1').first());
+  }
+  async jobAt(id) { return this.jobRow(await this.db.prepare('SELECT * FROM profile_jobs WHERE id=?').bind(id).first()); }
+  async assertNoActiveJob() {
+    if(await this.activeJob())throw new ControlError('profile_job_active','Finish or roll back the active profile job first',409);
+  }
+  jobPayload(payload,max=1500000) {
+    const text=JSON.stringify(payload);
+    if(new TextEncoder().encode(text).length>max)throw new ControlError('job_size','Profile checkpoint exceeds storage safety limit',413);
+    return text;
+  }
+  async createJob(revision,payload) {
+    await this.checkLease();await this.assertNoActiveJob();
+    await this.pruneHistory();
+    const id=crypto.randomUUID(),now=this.clock(),text=this.jobPayload(payload,500000);
+    const results=await this.db.batch([
+      this.db.prepare("INSERT INTO profile_jobs(id,revision,state,version,payload,created_at,updated_at) SELECT ?,?,'applying',1,?,?,? WHERE EXISTS (SELECT 1 FROM profile_job_head WHERE singleton=1 AND job IS NULL) AND EXISTS (SELECT 1 FROM control_lease WHERE singleton=1 AND owner=? AND expires_at>?)").bind(id,revision,text,now,now,this.leaseOwner,now),
+      this.db.prepare('UPDATE profile_job_head SET job=? WHERE singleton=1 AND job IS NULL AND EXISTS (SELECT 1 FROM profile_jobs WHERE id=?)').bind(id,id),
+    ]);
+    if(results[0].meta.changes!==1||results[1].meta.changes!==1)throw new ControlError('lease_lost','Profile job creation lost ownership',409);
+    return await this.jobAt(id);
+  }
+  async saveJob(job,state,payload) {
+    await this.checkLease();
+    const row=await this.db.prepare('UPDATE profile_jobs SET state=?,payload=?,version=version+1,updated_at=? WHERE id=? AND version=? AND EXISTS (SELECT 1 FROM profile_job_head WHERE singleton=1 AND job=?) AND EXISTS (SELECT 1 FROM control_lease WHERE singleton=1 AND owner=? AND expires_at>?) RETURNING *').bind(state,this.jobPayload(payload),this.clock(),job.id,job.version,job.id,this.leaseOwner,this.clock()).first();
+    if(!row)throw new ControlError('job_conflict','Profile job checkpoint changed',409);
+    return this.jobRow(row);
+  }
+  async finishJob(job,state) {
+    await this.checkLease();const now=this.clock(),run=crypto.randomUUID();
+    await this.pruneHistory();
+    const evidence={state,jobId:job.id,changes:job.payload.actions.map(a=>({name:a.name,type:a.type})),cachesCleared:job.payload.actions.length>0};
+    const statements=[
+      this.db.prepare('UPDATE profile_jobs SET state=?,finish_token=?,version=version+1,updated_at=? WHERE id=? AND version=? AND EXISTS (SELECT 1 FROM profile_job_head WHERE singleton=1 AND job=?) AND EXISTS (SELECT 1 FROM control_lease WHERE singleton=1 AND owner=? AND expires_at>?)').bind(state,run,now,job.id,job.version,job.id,this.leaseOwner,now),
+      this.db.prepare('INSERT INTO profile_runs(id,revision,state,evidence,created_at) SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM profile_jobs WHERE id=? AND version=? AND state=? AND finish_token=?)').bind(run,job.revision,state,JSON.stringify(evidence),now,job.id,job.version+1,state,run),
+    ];
+    if(state==='applied')statements.push(this.db.prepare('UPDATE applied_state SET profiles_revision=? WHERE singleton=1 AND EXISTS (SELECT 1 FROM profile_runs WHERE id=?)').bind(job.revision,run));
+    statements.push(this.db.prepare('UPDATE profile_job_head SET job=NULL WHERE singleton=1 AND job=? AND EXISTS (SELECT 1 FROM profile_runs WHERE id=?)').bind(job.id,run));
+    const results=await this.db.batch(statements);
+    if(results[0].meta.changes!==1)throw new ControlError('job_conflict','Profile job completion changed',409);
+    return {...job,state,version:job.version+1};
+  }
+  async pruneHistory() {
+    // One D1 batch, bounded deletes and indexed history order. Preserve every
+    // draft/applied pointer and all revisions referenced by retained evidence.
+    const owner=this.leaseOwner,now=this.clock();
+    if(!owner)throw new ControlError('lease_lost','Configuration lease is not held',409);
+    const held='EXISTS (SELECT 1 FROM control_lease WHERE singleton=1 AND owner=? AND expires_at>?)';
+    await this.db.batch([
+      this.db.prepare(`DELETE FROM sync_runs WHERE ${held} AND id IN (SELECT id FROM sync_runs ORDER BY created_at DESC,id DESC LIMIT 20 OFFSET 100)`).bind(owner,now),
+      this.db.prepare(`DELETE FROM profile_runs WHERE ${held} AND id IN (SELECT id FROM profile_runs ORDER BY created_at DESC,id DESC LIMIT 20 OFFSET 100)`).bind(owner,now),
+      this.db.prepare(`DELETE FROM profile_jobs WHERE ${held} AND id IN (SELECT id FROM profile_jobs WHERE id!=COALESCE((SELECT job FROM profile_job_head WHERE singleton=1),'') ORDER BY created_at DESC,id DESC LIMIT 20 OFFSET 10)`).bind(owner,now),
+      this.db.prepare(`DELETE FROM config_revisions WHERE ${held} AND id IN (SELECT r.id FROM config_revisions r WHERE r.id!=COALESCE((SELECT revision FROM config_head WHERE singleton=1),-1) AND r.id!=COALESCE((SELECT rules_revision FROM applied_state WHERE singleton=1),-1) AND NOT EXISTS (SELECT 1 FROM sync_runs s WHERE s.revision=r.id) ORDER BY r.id DESC LIMIT 10 OFFSET 20)`).bind(owner,now),
+      this.db.prepare(`DELETE FROM profile_revisions WHERE ${held} AND id IN (SELECT r.id FROM profile_revisions r WHERE r.id!=COALESCE((SELECT revision FROM profile_head WHERE singleton=1),-1) AND r.id!=COALESCE((SELECT profiles_revision FROM applied_state WHERE singleton=1),-1) AND NOT EXISTS (SELECT 1 FROM profile_runs s WHERE s.revision=r.id) AND NOT EXISTS (SELECT 1 FROM profile_jobs j WHERE j.revision=r.id) ORDER BY r.id DESC LIMIT 10 OFFSET 20)`).bind(owner,now),
+    ]);
   }
 }
