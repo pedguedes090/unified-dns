@@ -1,0 +1,12 @@
+/target
+/upstream/
+/dist/
+**/*.rs.bk
+.DS_Store
+/tests/compat/tmp/
+
+# Scratch worktrees created for parallel agent runs.
+.claude/
+
+# The frontend's dependencies.
+/web/client/node_modules/

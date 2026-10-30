@@ -1,0 +1,17 @@
+FROM node:24-alpine AS ui
+WORKDIR /src
+COPY engines/AdGuardHome/client ./client
+RUN cd client && npm ci --no-audit --no-fund && npm run build-prod
+
+FROM golang:1.26.6-alpine AS backend
+RUN apk add --no-cache git
+WORKDIR /src
+COPY engines/AdGuardHome/ ./
+COPY --from=ui /src/build ./build
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
+    -ldflags '-s -w -X github.com/AdguardTeam/AdGuardHome/internal/version.version=v0.107.79-unified -X github.com/AdguardTeam/AdGuardHome/internal/version.channel=development' \
+    -o /out/AdGuardHome .
+
+FROM adguard/adguardhome@sha256:aba9e3bf0613be3ba3755e1fc311b126e2c24bec25e18b6483894a88283074f0
+COPY --from=backend --chmod=0755 /out/AdGuardHome /opt/adguardhome/AdGuardHome
+RUN setcap 'cap_net_bind_service=+eip' /opt/adguardhome/AdGuardHome

@@ -1,0 +1,7 @@
+/target
+/upstream
+/dist
+.git
+.github
+*.md
+web/client/node_modules

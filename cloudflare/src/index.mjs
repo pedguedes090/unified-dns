@@ -1,0 +1,114 @@
+import { ControlError, applyRules, makeEngine, preview } from './control.mjs';
+import { ConfigStore } from './store.mjs';
+import { applyProfiles, previewProfiles } from './profiles.mjs';
+import { reconcile } from './reconcile.mjs';
+
+const json = (body, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
+async function authorized(request, token) {
+  if (typeof token !== 'string' || token.length < 32) return false;
+  const a = new TextEncoder().encode(request.headers.get('Authorization') || ''), b = new TextEncoder().encode(`Bearer ${token}`);
+  const [ha, hb] = await Promise.all([crypto.subtle.digest('SHA-256', a), crypto.subtle.digest('SHA-256', b)]);
+  return new Uint8Array(ha).reduce((diff, byte, i) => diff | byte ^ new Uint8Array(hb)[i], 0) === 0;
+}
+async function bodyJSON(request) {
+  if (request.headers.get('Content-Type')?.split(';')[0].trim() !== 'application/json') throw new ControlError('content_type', 'Use application/json', 415);
+  const reader = request.body?.getReader(); if (!reader) throw new ControlError('body', 'JSON body required');
+  const chunks = []; let length = 0;
+  try { for (;;) { const { done, value } = await reader.read(); if (done) break; length += value.length;
+    if (length > 300000) throw new ControlError('size', 'Request too large', 413); chunks.push(value); } } finally { await reader.cancel(); }
+  const bytes = new Uint8Array(length); let offset = 0; for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+  let value;
+  try { value = JSON.parse(new TextDecoder().decode(bytes)); } catch { throw new ControlError('json', 'Invalid JSON'); }
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new ControlError('json_object', 'JSON object required');
+  return value;
+}
+export async function handle(request, env, fetcher = fetch) {
+  const url = new URL(request.url);
+  // Explicitly refuse the data plane, even when an admin token is supplied.
+  if (url.pathname === '/dns-query' || url.pathname.startsWith('/dns-query/')) return json({ error: 'DNS queries go directly to Northflank' }, 404);
+  if (!url.pathname.startsWith('/api/')) return json({ error: 'Not found' }, 404);
+  if (!await authorized(request, env.ADMIN_TOKEN)) return json({ error: 'Unauthorized' }, 401);
+  if (request.method !== 'GET' && request.headers.has('Origin') && request.headers.get('Origin') !== url.origin) return json({ error: 'Cross-origin write refused' }, 403);
+  if (!env.CONFIG_DB) return json({ error: 'Persistent config store not configured' }, 503);
+  if(request.method==='POST'&&['/api/sync/apply','/api/profiles/apply','/api/reconcile'].includes(url.pathname)&&env.ENABLE_ENGINE_WRITES!=='true')return json({error:'Engine writes are disabled until release verification'},503);
+  const store = new ConfigStore(env.CONFIG_DB);
+  const siftEngine = () => makeEngine(env.SIFT_BASE_URL, env.SIFT_ADMIN_USER, env.SIFT_ADMIN_PASSWORD, fetcher);
+  const engines = () => ({ sift: siftEngine(),
+    adguard: makeEngine(env.ADGUARD_BASE_URL, env.ADGUARD_ADMIN_USER, env.ADGUARD_ADMIN_PASSWORD, fetcher) });
+  try {
+    if(url.pathname==='/api/applied' && request.method==='GET')return json({rules:await store.appliedRules(),profiles:await store.appliedProfiles()});
+    if(url.pathname==='/api/reconcile' && request.method==='POST') {
+      const body=await bodyJSON(request);if(body.confirm!==true)throw new ControlError('confirmation','confirm:true is required to restore approved configuration');
+      const result=await reconcile(store,engines());return json(result,result.state==='degraded'?502:200);
+    }
+    if(url.pathname==='/api/profiles' && request.method==='GET')return json(await store.currentProfiles());
+    if(url.pathname==='/api/profiles' && request.method==='PUT') {
+      const body=await bodyJSON(request);
+      if(!Object.hasOwn(body,'expectedRevision')||!Object.hasOwn(body,'profiles'))throw new ControlError('fields','profiles and expectedRevision required');
+      return json(await store.withLease(()=>store.saveProfiles(body.profiles,body.expectedRevision)));
+    }
+    if(url.pathname==='/api/profiles/preview' && request.method==='GET') {
+      const current=await store.currentProfiles();if(!current)throw new ControlError('uninitialized','Save canonical profiles first',409);
+      return json({revision:current.id,...await previewProfiles(current.profiles,siftEngine())});
+    }
+    if(url.pathname==='/api/profiles/apply' && request.method==='POST') {
+      const body=await bodyJSON(request);
+      return await store.withLease(async()=>{
+        const current=await store.currentProfiles();if(!current||current.id!==body.revision)throw new ControlError('revision','Profiles preview revision is stale',409);
+        const result=await applyProfiles(current.profiles,body.expectedHash,siftEngine());
+        await store.auditProfiles(current.id,result);return json(result,result.state==='applied'?200:502);
+      });
+    }
+    if (url.pathname === '/api/engines' && request.method === 'GET') {
+      const backends = engines();
+      const state = await Promise.all(Object.entries(backends).map(async ([name, backend]) => {
+        try { return { name, apiReachable: true, ...await backend.status() }; }
+        catch(error) {
+          return { name, apiReachable: false, errorCode:error instanceof ControlError?error.code:'transport', errorType:error.name,
+            ...(Number.isInteger(error.details?.upstreamStatus)?{upstreamStatus:error.details.upstreamStatus}:{}) };
+        }
+      }));
+      return json({ engines: state, note: 'API availability is not DNS health or a load benchmark' });
+    }
+    if (url.pathname === '/api/import/preview' && request.method === 'GET') {
+      const backends = engines();
+      const [siftRules, adguardRules] = await Promise.all([backends.sift.readRules(), backends.adguard.readRules()]);
+      return json({ config: { schemaVersion: 1, commonRules: [], siftRules, adguardRules },
+        note: 'Read-only import; review and save before applying. Existing engine-specific rules are preserved.' });
+    }
+    if (url.pathname === '/api/config' && request.method === 'GET') return json(await store.current());
+    if (url.pathname === '/api/config' && request.method === 'PUT') {
+      const body = await bodyJSON(request);
+      if (!Object.hasOwn(body, 'expectedRevision') || !Object.hasOwn(body, 'config')) throw new ControlError('fields', 'config and expectedRevision required');
+      return json(await store.withLease(() => store.save(body.config, body.expectedRevision)));
+    }
+    if (url.pathname === '/api/sync/preview' && request.method === 'GET') {
+      const current = await store.current(); if (!current) throw new ControlError('uninitialized', 'Import canonical configuration first', 409);
+      return json({ revision: current.id, ...await preview(current.config, engines()) });
+    }
+    if (url.pathname === '/api/sync/apply' && request.method === 'POST') {
+      const body = await bodyJSON(request);
+      return await store.withLease(async () => {
+        const current = await store.current(); if (!current || current.id !== body.revision) throw new ControlError('revision', 'Preview revision is stale', 409);
+        const result = await applyRules(current.config, body.expectedHashes, engines());
+        await store.audit(current.id, result);
+        return json(result, result.state === 'applied' ? 200 : 502);
+      });
+    }
+    return json({ error: 'Not found' }, 404);
+  } catch (error) {
+    // Never expose fetch errors, upstream URLs, credentials or config contents.
+    return json({ error: error instanceof ControlError ? error.message : 'Control operation failed', code: error.code || 'internal' }, error.status || 500);
+  }
+}
+export default {
+  fetch(request, env) { return handle(request, env); },
+  async scheduled(_event,env) {
+    if(env.ENABLE_RECONCILE!=='true')return;
+    if(env.ENABLE_ENGINE_WRITES!=='true')throw new ControlError('release_gate','Engine writes are disabled',503);
+    if(!env.CONFIG_DB)throw new ControlError('database','Persistent store not configured',503);
+    const engines={sift:makeEngine(env.SIFT_BASE_URL,env.SIFT_ADMIN_USER,env.SIFT_ADMIN_PASSWORD),adguard:makeEngine(env.ADGUARD_BASE_URL,env.ADGUARD_ADMIN_USER,env.ADGUARD_ADMIN_PASSWORD)};
+    const result=await reconcile(new ConfigStore(env.CONFIG_DB),engines);
+    if(result.state==='degraded')throw new ControlError('reconcile','Restoration incomplete',502);
+  },
+};
