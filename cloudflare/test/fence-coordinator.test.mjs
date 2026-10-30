@@ -13,7 +13,7 @@ function meter(db) {
   const changes=()=>Number(db.sql.prepare('SELECT total_changes() AS n').get().n);
   const measured=async run=>{stats.calls++;const before=changes();try{return await run();}finally{stats.sqliteChangedRows+=changes()-before;}};
   return {stats,db:{prepare(query){
-    const s=db.prepare(query),out={bind(...args){s.bind(...args);return out;},first:()=>measured(()=>s.first()),run:()=>measured(()=>s.run()),_run:()=>s._run()};return out;
+    const s=db.prepare(query),out={bind(...args){s.bind(...args);return out;},first:()=>measured(()=>s.first()),all:()=>measured(()=>s.all()),run:()=>measured(()=>s.run()),_run:()=>s._run()};return out;
   },batch:statements=>measured(()=>db.batch(statements))}};
 }
 

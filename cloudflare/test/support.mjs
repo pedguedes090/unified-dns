@@ -13,6 +13,7 @@ export function database(filename=':memory:') {
     const api = {
       bind(...args) { params = args; return api; },
       _run() { const result = statement.run(...params); return { meta: { changes: result.changes } }; },
+      async all() { const before=sql.prepare('SELECT total_changes() AS n').get().n;const results=statement.all(...params);const after=sql.prepare('SELECT total_changes() AS n').get().n;return {results,meta:{changes:after-before}}; },
       async run() { return api._run(); },
       async first() { return statement.get(...params) || null; },
     };

@@ -9,7 +9,7 @@ export function jobFixture({handler=handle,databaseFactory=database,initial=[],f
   const changed=()=>Number(raw.sql.prepare('SELECT total_changes() AS n').get().n);
   const use=()=>{if(++stats.dbCalls>limit)throw new Error('fixture invocation D1 call limit');};
   const measured=async fn=>{use();const before=changed();try{return await fn();}finally{stats.sqliteChangedRows=(stats.sqliteChangedRows||0)+changed()-before;}};
-  const db={prepare(query){const s=raw.prepare(query);const out={bind(...args){s.bind(...args);return out;},first:()=>measured(()=>s.first()),run:()=>measured(()=>s.run()),_run:()=>s._run()};return out;},batch:s=>measured(()=>raw.batch(s))};
+  const db={prepare(query){const s=raw.prepare(query);const out={bind(...args){s.bind(...args);return out;},first:()=>measured(()=>s.first()),all:()=>measured(()=>s.all()),run:()=>measured(()=>s.run()),_run:()=>s._run()};return out;},batch:s=>measured(()=>raw.batch(s))};
   const backend=fencingFetcher(async(url,init)=>{
     const u=new URL(url);
     if(init.method==='GET')return u.pathname.endsWith('/services')?Response.json(['youtube']):Response.json({clients:state.clients});

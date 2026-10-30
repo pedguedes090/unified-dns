@@ -3,6 +3,7 @@ import { ConfigStore } from './store.mjs';
 import { previewProfiles } from './profiles.mjs';
 import { reconcile } from './reconcile.mjs';
 import {startProfileJob,stepProfileJob,cancelProfileJob,jobSummary} from './profile-jobs.mjs';
+import {meterD1} from './d1-meter.mjs';
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
 async function authorized(request, token) {
@@ -35,6 +36,16 @@ export async function bodyJSON(request, timeoutMs = 5000) {
   return value;
 }
 export async function handle(request, env, fetcher = fetch) {
+  const context={};
+  const response=await handleCore(request,env,fetcher,context);
+  if(!context.meter)return response;
+  // Decorate only after withLease finally/release has completed; constructing
+  // usage headers inside its callback would omit the final release query.
+  const headers=new Headers(response.headers);
+  for(const [name,value] of Object.entries(context.meter.headers()))headers.set(name,value);
+  return new Response(response.body,{status:response.status,statusText:response.statusText,headers});
+}
+async function handleCore(request,env,fetcher,context) {
   const url = new URL(request.url);
   // Explicitly refuse the data plane, even when an admin token is supplied.
   if (url.pathname === '/dns-query' || url.pathname.startsWith('/dns-query/')) return json({ error: 'DNS queries go directly to Northflank' }, 404);
@@ -43,11 +54,20 @@ export async function handle(request, env, fetcher = fetch) {
   if (request.method !== 'GET' && request.headers.has('Origin') && request.headers.get('Origin') !== url.origin) return json({ error: 'Cross-origin write refused' }, 403);
   if (!env.CONFIG_DB) return json({ error: 'Persistent config store not configured' }, 503);
   if(request.method==='POST'&&(['/api/sync/apply','/api/profiles/apply','/api/reconcile'].includes(url.pathname)||/^\/api\/profile-jobs\/[^/]+\/(step|cancel)$/.test(url.pathname))&&env.ENABLE_ENGINE_WRITES!=='true')return json({error:'Engine writes are disabled until release verification'},503);
-  const store = new ConfigStore(env.CONFIG_DB);
+  context.meter=meterD1(env.CONFIG_DB);
+  const store = new ConfigStore(context.meter.db);
   const siftEngine = () => makeEngine(env.SIFT_BASE_URL, env.SIFT_ADMIN_USER, env.SIFT_ADMIN_PASSWORD, fetcher);
   const engines = () => ({ sift: siftEngine(),
     adguard: makeEngine(env.ADGUARD_BASE_URL, env.ADGUARD_ADMIN_USER, env.ADGUARD_ADMIN_PASSWORD, fetcher) });
   try {
+    if(url.pathname==='/api/system'&&request.method==='GET'){
+      let dohUrl=null;
+      if(env.SIFT_BASE_URL){const u=new URL(env.SIFT_BASE_URL);if(u.protocol==='https:'&&!u.username&&!u.password)dohUrl=u.origin+'/dns-query';}
+      return json({name:'Unified DNS',contractVersion:1,dohUrl,limits:{profiles:50,devices:200},
+        engineWritesEnabled:env.ENABLE_ENGINE_WRITES==='true',automaticReconcileEnabled:env.ENABLE_RECONCILE==='true',
+        note:'Cloudflare is management only. ClientID identifies a profile; it is not a password.'});
+    }
+    if(url.pathname==='/api/services'&&request.method==='GET')return json({services:await siftEngine().listServices()});
     const jobResponse=job=>json(job,job.state==='manual_review'?409:['applied','rolled_back'].includes(job.state)?200:202);
     if(url.pathname==='/api/profile-jobs/active'&&request.method==='GET')return json(jobSummary(await store.activeJob()));
     const jobRoute=url.pathname.match(/^\/api\/profile-jobs\/([a-f0-9-]{36})(?:\/(step|cancel))?$/);
