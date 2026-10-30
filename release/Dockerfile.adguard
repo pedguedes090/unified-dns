@@ -1,6 +1,7 @@
 FROM node:24-alpine AS ui
 WORKDIR /src
 COPY engines/AdGuardHome/client ./client
+COPY engines/AdGuardHome/.twosky.json ./.twosky.json
 RUN cd client && npm ci --no-audit --no-fund && npm run build-prod
 
 FROM golang:1.26.6-alpine AS backend

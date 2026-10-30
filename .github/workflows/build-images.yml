@@ -1,6 +1,12 @@
 name: Build verified DNS engines
 on:
   workflow_dispatch:
+    inputs:
+      engine:
+        description: Engine to build
+        type: choice
+        default: all
+        options: [all, sift, adguard]
 permissions:
   contents: read
   packages: write
@@ -11,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: [sift, adguard]
+        engine: ${{ fromJSON(inputs.engine == 'all' && '["sift","adguard"]' || format('["{0}"]', inputs.engine)) }}
     steps:
       - uses: actions/checkout@v5
       - uses: docker/setup-buildx-action@v3
