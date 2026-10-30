@@ -255,6 +255,7 @@ async fn run(args: Args, paths: Paths, mut config: sift_config::Config) -> anyho
         .collect();
 
     let state: Shared = Arc::new(AppState {
+        unified_fence: sift_api::unified::Fence::default(),
         paths: application.paths.clone(),
         config: parking_lot::RwLock::new(application.config.clone()),
         resolver: application.resolver.clone(),

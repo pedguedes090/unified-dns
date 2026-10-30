@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker, { handle } from '../src/index.mjs';
-import { config, database } from './support.mjs';
+import { config, database, fencingFetcher } from './support.mjs';
 
 const token = 'test-token-long-enough-for-private-admin';
 const request = (path, method = 'GET', body, headers = {}) => new Request('https://admin.test' + path, { method,
@@ -45,13 +45,14 @@ test('scalar, null and array JSON requests fail closed with 400, not server erro
 
 test('HTTP save -> preview -> apply -> audit -> idempotent repeat', async () => {
   const db = database(), states = { 'sift.test': ['first-sift'], 'agh.test': ['first-agh'] }, writes = [];
-  const fetcher = async (url, init) => {
+  const rawFetcher = async (url, init) => {
     url = new URL(url);
     if (init.method === 'GET') return Response.json({ user_rules: states[url.hostname] });
     if (url.pathname === '/control/cache_clear') return new Response(null, { status: 200 });
     const rules = JSON.parse(init.body).rules; states[url.hostname] = rules; writes.push(url.hostname);
     return new Response(null, { status: 200 });
   };
+  const fetcher = fencingFetcher(rawFetcher);
   const env = { ENABLE_ENGINE_WRITES:'true', ADMIN_TOKEN: token, CONFIG_DB: db, SIFT_BASE_URL: 'https://sift.test', ADGUARD_BASE_URL: 'https://agh.test',
     SIFT_ADMIN_USER: 'admin', SIFT_ADMIN_PASSWORD: 'sift-secret', ADGUARD_ADMIN_USER: 'admin', ADGUARD_ADMIN_PASSWORD: 'agh-secret' };
   const imported = await (await handle(request('/api/import/preview'), env, fetcher)).json();
@@ -69,13 +70,14 @@ test('HTTP save -> preview -> apply -> audit -> idempotent repeat', async () => 
 });
 test('HTTP apply compensation failure is not reported as successful', async () => {
   const db = database(), states = { 'sift.test': ['old-sift'], 'agh.test': ['old-agh'] };
-  const fetcher = async (url, init) => {
+  const rawFetcher = async (url, init) => {
     url = new URL(url);
     if (init.method === 'GET') return Response.json({ user_rules: states[url.hostname] });
     if (url.hostname === 'agh.test') return new Response('failure', { status: 503 });
     if (url.pathname === '/control/cache_clear') return new Response(null, { status: 200 });
     states[url.hostname] = JSON.parse(init.body).rules; return new Response(null, { status: 200 });
   };
+  const fetcher = fencingFetcher(rawFetcher);
   const env = { ENABLE_ENGINE_WRITES:'true', ADMIN_TOKEN: token, CONFIG_DB: db, SIFT_BASE_URL: 'https://sift.test', ADGUARD_BASE_URL: 'https://agh.test',
     SIFT_ADMIN_USER: 'admin', SIFT_ADMIN_PASSWORD: 'secret', ADGUARD_ADMIN_USER: 'admin', ADGUARD_ADMIN_PASSWORD: 'secret' };
   await handle(request('/api/config', 'PUT', { expectedRevision: null, config }), env, fetcher);

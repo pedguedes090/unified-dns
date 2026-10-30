@@ -90,11 +90,11 @@ export function makeEngine(base, username, password, fetcher = fetch, timeoutMs 
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || url.pathname !== '/') throw new ControlError('origin', 'Engine origin must be HTTPS without path or credentials');
   if (!username || !password) throw new ControlError('credentials', 'Engine credentials missing', 503);
   const basic = btoa([...encoder.encode(`${username}:${password}`)].map(x => String.fromCharCode(x)).join(''));
-  async function call(path, body) {
+  async function call(path, body, fence) {
     const abort = new AbortController(), timer = setTimeout(() => abort.abort(), timeoutMs);
     try {
       const response = await fetcher(new URL(`/control/${path}`, url), { method: body === undefined ? 'GET' : 'POST',
-        headers: { Authorization: `Basic ${basic}`, Accept: 'application/json', 'User-Agent': 'UnifiedDNS-Control/1.0', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+        headers: { Authorization: `Basic ${basic}`, Accept: 'application/json', 'User-Agent': 'UnifiedDNS-Control/1.0', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(fence ? { 'X-Unified-Epoch': String(fence.epoch), 'X-Unified-Boot-Id': fence.bootId } : {}) },
         body: body === undefined ? undefined : JSON.stringify(body), signal: abort.signal, redirect: 'manual' });
       if (!response.ok) throw new ControlError('engine_http', `Engine request failed (${response.status})`, 502, { upstreamStatus: response.status });
       if (body !== undefined) { await response.body?.cancel(); return; }
@@ -107,27 +107,43 @@ export function makeEngine(base, username, password, fetcher = fetch, timeoutMs 
       return JSON.parse(new TextDecoder().decode(data));
     } finally { clearTimeout(timer); }
   }
-  return {
-    async status() { const result = await call('status'); return {
+  function adapter(fence) {
+    const query = (path, body) => call(path, body, fence);
+    return {
+    async status() { const result = await query('status'); return {
       version: typeof result.version === 'string' ? result.version : null,
       running: result.running === true, protectionEnabled: result.protection_enabled === true,
     }; },
-    async readRules() { const result = await call('filtering/status');
+    async readRules() { const result = await query('filtering/status');
       if (!Array.isArray(result.user_rules)) throw new ControlError('engine_schema', 'Engine did not return user_rules', 502);
       // Do not normalize away external edits: snapshots must preserve literal rules.
       if (result.user_rules.some(x => typeof x !== 'string')) throw new ControlError('engine_schema', 'Invalid engine rules', 502);
       return result.user_rules; },
-    writeRules: rules => call('filtering/set_rules', { rules }),
-    clearCache: () => call('cache_clear', {}),
-    async readClients() { const result = await call('clients');
+    writeRules: rules => query('filtering/set_rules', { rules }),
+    clearCache: () => query('cache_clear', {}),
+    async readClients() { const result = await query('clients');
       if (result.clients === null) return [];
       if (!Array.isArray(result.clients)) throw new ControlError('engine_schema', 'Engine did not return clients', 502);
       return result.clients; },
-    addClient: client => call('clients/add', client),
-    updateClient: (name, data) => call('clients/update', { name, data }),
-    deleteClient: name => call('clients/delete', { name }),
-    async listServices() { const result=await call('blocked_services/services');
+    addClient: client => query('clients/add', client),
+    updateClient: (name, data) => query('clients/update', { name, data }),
+    deleteClient: name => query('clients/delete', { name }),
+    async listServices() { const result=await query('blocked_services/services');
       if(!Array.isArray(result)||result.some(s=>typeof s!=='string'))throw new ControlError('engine_schema','Invalid blocked-service catalogue',502);
       return result; },
+    };
+  }
+  return { ...adapter(),
+    async fenceState() {
+      const state = await call('unified/fence');
+      if (!state || state.fencing_version !== 1 || !Number.isSafeInteger(state.epoch) || state.epoch < 0 || typeof state.bootId !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(state.bootId)) throw new ControlError('engine_capability', 'Invalid native fencing state', 503);
+      return { epoch: state.epoch, bootId: state.bootId };
+    },
+    async claimFence(epoch, bootId) {
+      if (!Number.isSafeInteger(epoch) || epoch < 1 || typeof bootId !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(bootId)) throw new ControlError('fence', 'Invalid fencing claim');
+      const fence = Object.freeze({ epoch, bootId });
+      await call('unified/fence/claim', {}, fence);
+      return adapter(fence);
+    },
   };
 }

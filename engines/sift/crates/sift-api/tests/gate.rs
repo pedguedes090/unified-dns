@@ -70,6 +70,7 @@ fn state(user: Option<(&str, &str)>) -> Shared {
     let login_limiter = sift_api::auth::LoginLimiter::from_config(&config);
 
     Arc::new(AppState {
+        unified_fence: sift_api::unified::Fence::default(),
         paths: paths.clone(),
         config: parking_lot::RwLock::new(config),
         resolver,

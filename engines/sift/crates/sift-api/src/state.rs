@@ -139,6 +139,8 @@ impl Reloader for NoReloader {
 
 /// Everything the handlers need.
 pub struct AppState {
+    /// Serializes control mutations and rejects stale management generations.
+    pub unified_fence: crate::unified::Fence,
     /// Where things live on disk.
     pub paths: Paths,
     /// The current configuration.

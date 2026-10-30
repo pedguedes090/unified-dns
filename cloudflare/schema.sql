@@ -16,6 +16,11 @@ CREATE TABLE IF NOT EXISTS control_lease (
   expires_at INTEGER NOT NULL
 );
 INSERT OR IGNORE INTO control_lease VALUES (1, '', 0);
+CREATE TABLE IF NOT EXISTS control_generation (
+  singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+  epoch INTEGER NOT NULL CHECK(epoch >= 0 AND epoch <= 9007199254740991)
+);
+INSERT OR IGNORE INTO control_generation VALUES (1, 0);
 CREATE TABLE IF NOT EXISTS sync_runs (
   id TEXT PRIMARY KEY,
   revision INTEGER NOT NULL REFERENCES config_revisions(id),

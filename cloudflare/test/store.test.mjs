@@ -34,7 +34,7 @@ test('lease released after error; audit records only explicit result', async () 
   const db = database(), store = new ConfigStore(db);
   await assert.rejects(store.withLease(async () => { throw new Error('failed'); }));
   const saved = await store.withLease(() => store.save(config, null));
-  await store.audit(saved.id, { state: 'applied', changes: [] });
+  await store.withLease(()=>store.audit(saved.id, { state: 'applied', changes: [] }));
   assert.equal(db.sql.prepare('SELECT state FROM sync_runs').get().state, 'applied');
   db.sql.close();
 });

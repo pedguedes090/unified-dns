@@ -191,6 +191,8 @@ func (web *webAPI) registerControlHandlers() {
 
 	web.httpReg.Register(http.MethodGet, "/control/status", web.handleStatus)
 	web.httpReg.Register(http.MethodGet, "/control/unified/capabilities", handleUnifiedCapabilities)
+	web.httpReg.Register(http.MethodGet, "/control/unified/fence", web.handleUnifiedFence)
+	web.httpReg.Register(http.MethodPost, "/control/unified/fence/claim", web.handleUnifiedFence)
 	web.httpReg.Register(
 		http.MethodPost,
 		"/control/i18n/change_language",
@@ -282,7 +284,7 @@ func (web *webAPI) ensure(
 			defer globalContext.controlLock.Unlock()
 		}
 
-		handler(w, r)
+		web.unifiedFence.serve(w, r, handler)
 	}
 }
 

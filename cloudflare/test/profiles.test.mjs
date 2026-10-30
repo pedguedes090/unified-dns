@@ -80,6 +80,6 @@ test('profile revisions persist separately and use CAS plus the shared lease',as
   await assert.rejects(store.withLease(()=>store.saveProfiles([adults],null)),{code:'revision'});
   saved=await store.withLease(()=>store.saveProfiles([kids,adults],1));assert.equal(saved.id,2);
   assert.equal((await new ConfigStore(db).currentProfiles()).profiles.length,2);
-  await store.auditProfiles(saved.id,{state:'applied',changes:[]});assert.equal(db.sql.prepare('SELECT count(*) AS n FROM profile_runs').get().n,1);
+  await store.withLease(()=>store.auditProfiles(saved.id,{state:'applied',changes:[]}));assert.equal(db.sql.prepare('SELECT count(*) AS n FROM profile_runs').get().n,1);
   assert.equal(await store.current(),null);db.sql.close();
 });

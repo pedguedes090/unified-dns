@@ -207,6 +207,8 @@ func (srv *httpsServer) waitForTLSReady() (ok bool) {
 
 // webAPI is the web UI and API server.
 type webAPI struct {
+	// Per-incarnation management fencing, shared across HTTP/HTTPS listeners.
+	unifiedFence unifiedFence
 	conf *webAPIConfig
 
 	// confModifier is used to update the global configuration.

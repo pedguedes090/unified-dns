@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {handle} from '../src/index.mjs';
-import {database} from './support.mjs';
+import {database,fencingFetcher} from './support.mjs';
 const profile={id:'family',name:'Gia đình',deviceIds:['phone'],filteringEnabled:true,blockedServices:[],ignoreQueryLog:true,ignoreStatistics:true};
 const token='test-admin-token-with-more-than-32-characters';
 const request=(path,method='GET',body)=>new Request('https://admin.test'+path,{method,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
 test('profile HTTP save, preview, apply, update, delete, audit and authentication',async()=>{
   const db=database();let clients=[];const calls=[];
-  const env={ENABLE_ENGINE_WRITES:'true',ADMIN_TOKEN:token,CONFIG_DB:db,SIFT_BASE_URL:'https://sift.test',SIFT_ADMIN_USER:'admin',SIFT_ADMIN_PASSWORD:'secret'};
-  const fetcher=async(url,init)=>{
+  const env={ENABLE_ENGINE_WRITES:'true',ADMIN_TOKEN:token,CONFIG_DB:db,SIFT_BASE_URL:'https://sift.test',SIFT_ADMIN_USER:'admin',SIFT_ADMIN_PASSWORD:'secret',ADGUARD_BASE_URL:'https://agh.test',ADGUARD_ADMIN_USER:'admin',ADGUARD_ADMIN_PASSWORD:'secret'};
+  const rawFetcher=async(url,init)=>{
     url=new URL(url);calls.push(url.pathname);if(init.method==='GET')return Response.json({clients:clients.length?clients:null});
     const b=JSON.parse(init.body);
     if(url.pathname.endsWith('/add'))clients.push(b);
@@ -16,7 +16,8 @@ test('profile HTTP save, preview, apply, update, delete, audit and authenticatio
     if(url.pathname.endsWith('/delete'))clients=clients.filter(c=>c.name!==b.name);
     return new Response(null,{status:200});
   };
-  // Profiles use Sift only; missing AGH credentials must not prevent management.
+  const fetcher=fencingFetcher(rawFetcher);
+  // Profile data changes Sift only; both engines drain older global operations.
   const call=(path,method,body)=>handle(request(path,method,body),env,fetcher);
   assert.equal((await handle(new Request('https://admin.test/api/profiles'),env,fetcher)).status,401);
   const uninitialized=await call('/api/profiles/preview');assert.equal(uninitialized.status,409);

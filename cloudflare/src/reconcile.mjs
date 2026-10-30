@@ -7,6 +7,7 @@ export async function reconcile(store,engines) {
   return store.withLease(async()=>{
     const approvedRules=await store.appliedRules(),approvedProfiles=await store.appliedProfiles();
     if(!approvedRules&&!approvedProfiles)return {state:'uninitialized',rules:null,profiles:null};
+    engines=await store.fenceEngines(engines);
     let rules=null,profiles=null;
     if(approvedRules) {
       const expected={sift:await digest(await engines.sift.readRules()),adguard:await digest(await engines.adguard.readRules())};

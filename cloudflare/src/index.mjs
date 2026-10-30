@@ -10,12 +10,23 @@ async function authorized(request, token) {
   const [ha, hb] = await Promise.all([crypto.subtle.digest('SHA-256', a), crypto.subtle.digest('SHA-256', b)]);
   return new Uint8Array(ha).reduce((diff, byte, i) => diff | byte ^ new Uint8Array(hb)[i], 0) === 0;
 }
-async function bodyJSON(request) {
+export async function bodyJSON(request, timeoutMs = 5000) {
   if (request.headers.get('Content-Type')?.split(';')[0].trim() !== 'application/json') throw new ControlError('content_type', 'Use application/json', 415);
   const reader = request.body?.getReader(); if (!reader) throw new ControlError('body', 'JSON body required');
-  const chunks = []; let length = 0;
-  try { for (;;) { const { done, value } = await reader.read(); if (done) break; length += value.length;
-    if (length > 300000) throw new ControlError('size', 'Request too large', 413); chunks.push(value); } } finally { await reader.cancel(); }
+  // Bound wall-clock time as well as bytes. A stalled upload must not retain
+  // an isolate indefinitely; cancellation itself can also remain unresolved.
+  const chunks = []; let length = 0, rejectRead;
+  const stopped = new Promise((_, reject) => { rejectRead = reject; });
+  const abort = () => rejectRead(new ControlError('body_aborted', 'Request body aborted', 408));
+  const timer = setTimeout(() => rejectRead(new ControlError('body_timeout', 'Request body deadline exceeded', 408)), timeoutMs);
+  request.signal.addEventListener('abort', abort, { once: true });
+  if (request.signal.aborted) abort();
+  try { for (;;) { const { done, value } = await Promise.race([reader.read(), stopped]); if (done) break; length += value.length;
+    if (length > 300000) throw new ControlError('size', 'Request too large', 413); chunks.push(value); } }
+  finally {
+    clearTimeout(timer); request.signal.removeEventListener('abort', abort);
+    void reader.cancel().catch(() => {});
+  }
   const bytes = new Uint8Array(length); let offset = 0; for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
   let value;
   try { value = JSON.parse(new TextDecoder().decode(bytes)); } catch { throw new ControlError('json', 'Invalid JSON'); }
@@ -55,7 +66,8 @@ export async function handle(request, env, fetcher = fetch) {
       const body=await bodyJSON(request);
       return await store.withLease(async()=>{
         const current=await store.currentProfiles();if(!current||current.id!==body.revision)throw new ControlError('revision','Profiles preview revision is stale',409);
-        const result=await applyProfiles(current.profiles,body.expectedHash,siftEngine());
+        const guarded=await store.fenceEngines(engines());
+        const result=await applyProfiles(current.profiles,body.expectedHash,guarded.sift);
         await store.auditProfiles(current.id,result);return json(result,result.state==='applied'?200:502);
       });
     }
@@ -90,7 +102,8 @@ export async function handle(request, env, fetcher = fetch) {
       const body = await bodyJSON(request);
       return await store.withLease(async () => {
         const current = await store.current(); if (!current || current.id !== body.revision) throw new ControlError('revision', 'Preview revision is stale', 409);
-        const result = await applyRules(current.config, body.expectedHashes, engines());
+        const guarded = await store.fenceEngines(engines());
+        const result = await applyRules(current.config, body.expectedHashes, guarded);
         await store.audit(current.id, result);
         return json(result, result.state === 'applied' ? 200 : 502);
       });

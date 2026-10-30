@@ -437,7 +437,7 @@ async fn require_auth(State(s): State<Shared>, mut req: Request, next: Next) -> 
         Ok(Some(user)) => {
             req.extensions_mut().insert(auth::SignedIn(user));
 
-            return next.run(req).await;
+            return crate::unified::fenced(&s.unified_fence, req, next).await;
         }
         Ok(None) => {}
         Err(refusal) => return refusal.into_response(),
@@ -454,6 +454,8 @@ async fn require_auth(State(s): State<Shared>, mut req: Request, next: Next) -> 
 /// The `/control` sub-router.
 fn control_router() -> Router<Shared> {
     Router::new()
+        .route("/unified/fence", get(crate::unified::fence_status))
+        .route("/unified/fence/claim", post(crate::unified::fence_status))
         // Status and DNS settings.
         .route("/status", get(status::status))
         .route(
@@ -927,6 +929,7 @@ pub(crate) mod testing {
         let login_limiter = limiter(LoginLimiter::from_config(&config));
 
         Arc::new(AppState {
+            unified_fence: crate::unified::Fence::default(),
             paths: paths.clone(),
             config: parking_lot::RwLock::new(config),
             resolver,
