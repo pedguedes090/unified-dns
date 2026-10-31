@@ -1,3 +1,4 @@
+import {servePhoneSetup} from './phone-setup.mjs';
 import { ControlError, applyRules, makeEngine, preview } from './control.mjs';
 import { ConfigStore } from './store.mjs';
 import { previewProfiles } from './profiles.mjs';
@@ -36,6 +37,7 @@ export async function bodyJSON(request, timeoutMs = 5000) {
   return value;
 }
 export async function handle(request, env, fetcher = fetch) {
+  const phone=servePhoneSetup(request);if(phone)return phone;
   const context={};
   const response=await handleCore(request,env,fetcher,context);
   if(!context.meter)return response;
