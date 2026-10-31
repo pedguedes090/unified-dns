@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <link rel="icon" href="{{FAVICON_URL}}" type="image/svg+xml">
+  <title>Unified DNS — Quản trị</title>
+  <link rel="stylesheet" href="{{STYLE_URL}}">
+  <script type="module" src="{{SCRIPT_URL}}"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Đến nội dung chính</a>
+  <section id="login" class="login-screen" aria-labelledby="login-title">
+    <form id="login-form" class="login-form" method="post" action="/" autocomplete="off">
+      <svg class="login-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 3 28 7v8c0 7-7 12-12 15C11 27 4 22 4 15V7Z"/><path d="m10 16 4 4 8-9"/></svg>
+      <h1 id="login-title">Unified DNS</h1>
+      <p>Quản lý rule chặn và thiết bị của bạn.</p>
+      <label for="admin-token">Token quản trị</label>
+      <input id="admin-token" name="admin-token" type="password" required minlength="32" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="token-help login-error">
+      <p id="token-help" class="help">Token chỉ giữ trong bộ nhớ tab. Khóa hoặc tải lại trang sẽ cần đăng nhập lại.</p>
+      <button class="button primary" id="login-button" type="submit">Mở dashboard</button>
+      <p id="login-error" class="error-text" role="alert"></p>
+      <noscript>Dashboard cần JavaScript. Token không được gửi qua URL.</noscript>
+    </form>
+  </section>
+  <div id="workspace" hidden>
+    <aside class="sidebar" aria-label="Điều hướng chính">
+      <a class="brand" href="#rules" aria-label="Unified DNS, Rule chặn">
+        <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 3 28 7v8c0 7-7 12-12 15C11 27 4 22 4 15V7Z"/><path d="m10 16 4 4 8-9"/></svg>
+        <span>Unified DNS</span>
+      </a>
+      <nav class="navigation">
+        <a href="#rules" aria-current="page" data-view="rules"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="1"/><path d="M8 7h8M8 11h8M8 15h5"/></svg>Rule chặn</a>
+        <a href="#devices" data-view="devices"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2" width="10" height="10" rx="1"/><path d="M12 12v5M4 17h16M4 17v4M20 17v4M10 21h4"/></svg>Thiết bị &amp; profile</a>
+        <a href="#system" data-view="system"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 3 4 0 1 3 3 1 3 3-2 3 0 3-3 2-3-1-3 2-3-3 1-3-2-3 2-3 3 0Z"/><circle cx="12" cy="12" r="3"/></svg>Hệ thống</a>
+      </nav>
+      <div class="account"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="6" r="4"/><path d="M4 23v-5a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v5"/></svg><span>Quản trị viên</span></div>
+    </aside>
+    <main id="main" class="main" tabindex="-1">
+      <header class="page-header">
+        <h1 id="page-title">Rule chặn</h1>
+        <div class="toolbar">
+          <button class="button" id="refresh" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7a8 8 0 1 0 0 10M20 2v6h-6"/></svg>Làm mới</button>
+          <button class="button" id="lock" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="12" rx="2"/><path d="M8 10V6a4 4 0 0 1 8 0v4M12 15v3"/></svg>Khóa giao diện</button>
+        </div>
+      </header>
+      <div id="notice" class="notice" role="status"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 10v7M12 6v1"/></svg><span id="notice-text">Đang tải cấu hình…</span></div>
+      <section class="engine-status" aria-label="Khả năng truy cập API engine">
+        <div class="engine"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h18v3l-7 7v8l-4-2v-6L3 6Z"/></svg><strong>Sift</strong><span class="status-dot" id="sift-dot"></span><span id="sift-status">Chưa kiểm tra</span></div>
+        <div class="engine"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 21 6v6c0 5-5 9-9 11-4-2-9-6-9-11V6Z"/><path d="m7 12 4 4 6-7"/></svg><strong>AdGuard</strong><span class="status-dot" id="adguard-dot"></span><span id="adguard-status">Chưa kiểm tra</span></div>
+      </section>
+      <section id="rules-view" aria-labelledby="rule-editor-heading">
+        <div class="rule-card">
+          <div class="card-content">
+            <h2 id="rule-editor-heading">Chỉnh sửa rule chặn</h2>
+            <div class="scope-tabs" role="tablist" aria-label="Phạm vi rule">
+              <button type="button" role="tab" id="scope-common" aria-selected="true" aria-controls="rule-panel" data-scope="commonRules">Dùng chung</button>
+              <button type="button" role="tab" id="scope-sift" aria-selected="false" aria-controls="rule-panel" data-scope="siftRules">Chỉ Sift</button>
+              <button type="button" role="tab" id="scope-adguard" aria-selected="false" aria-controls="rule-panel" data-scope="adguardRules">Chỉ AdGuard</button>
+            </div>
+            <div id="rule-panel" role="tabpanel" aria-labelledby="scope-common">
+              <div class="domain-helper"><label for="domain">Thêm tên miền (một dòng)</label><div class="input-row"><input id="domain" type="text" placeholder="Ví dụ: example.com" spellcheck="false" autocapitalize="off" autocomplete="off"><button class="button primary" id="block-domain" type="button">Chặn tên miền</button></div></div>
+              <label class="rules-label" for="rules">Danh sách rule (một rule mỗi dòng)</label>
+              <div class="code-editor"><pre id="line-numbers" aria-hidden="true">1</pre><textarea id="rules" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="scope-help" wrap="off"></textarea></div>
+              <p id="scope-help" class="help scope-help">Rule trong mục Dùng chung sẽ áp dụng cho cả Sift và AdGuard. Rule trong mục riêng (Chỉ Sift / Chỉ AdGuard) sẽ chỉ áp dụng cho công cụ tương ứng.</p>
+            </div>
+          </div>
+          <footer class="editor-footer"><div class="rule-state"><span>Trạng thái</span><span class="status-dot"></span><strong id="rule-state">Chưa áp dụng</strong></div><div class="actions"><button class="button" id="save-rules" type="button">Lưu nháp</button><button class="button" id="preview-rules" type="button">Xem trước</button><button class="button primary" id="apply-rules" type="button" disabled>Áp dụng</button></div></footer>
+        </div>
+        <section id="rule-preview" class="preview" aria-label="Thay đổi rule dự kiến" hidden></section>
+      </section>
+      <section id="devices-view" class="view-panel" aria-labelledby="profiles-title" hidden>
+        <div class="section-heading"><h2 id="profiles-title">Thiết bị &amp; profile</h2><button class="button primary" id="new-profile" type="button">Thêm profile</button></div>
+        <p class="help">Profile áp dụng tại Sift; AdGuard vẫn thực thi chính sách chung. ClientID là định danh, không phải mật khẩu.</p>
+        <div class="profile-layout"><div><label for="profile-select">Chọn profile</label><select id="profile-select" size="8" aria-label="Chọn profile"></select><p id="profile-count" class="help"></p></div>
+          <form id="profile-form" autocomplete="off">
+            <label for="profile-name">Tên hiển thị</label><input id="profile-name" maxlength="80" required>
+            <label for="profile-ids">ClientID của thiết bị — mỗi dòng một mã</label><textarea id="profile-ids" rows="4" spellcheck="false" autocapitalize="off"></textarea><button class="button small" id="generate-device" type="button">Tạo mã thiết bị</button>
+            <label class="check"><input id="profile-filter" type="checkbox">Áp dụng bộ lọc Sift</label>
+            <label for="profile-services">Dịch vụ chặn</label><select id="profile-services" multiple size="6" aria-describedby="services-help"></select><p id="services-help" class="help">Dùng bộ chọn trên điện thoại để chọn hoặc bỏ chọn dịch vụ. Trên máy tính, giữ Ctrl/⌘ để chọn hoặc bỏ chọn nhiều mục. Danh sách lấy từ Sift.</p>
+            <label for="device-select">URL DoH cho thiết bị</label><select id="device-select"></select><div class="input-row"><input id="device-url" readonly aria-label="URL DoH thiết bị"><button class="button" id="copy-device" type="button">Sao chép</button></div>
+            <p class="help">URL được tạo từ Sift và ClientID. Không có upstream riêng để bỏ qua chuỗi lọc.</p><button class="button danger" id="delete-profile" type="button">Xóa profile khỏi nháp</button>
+          </form>
+        </div>
+        <footer class="section-actions"><span id="profiles-state">Chưa có bản nháp</span><div class="actions"><button class="button" id="save-profiles" type="button">Lưu nháp profile</button><button class="button" id="preview-profiles" type="button">Xem trước profile</button><button class="button primary" id="apply-profiles" type="button" disabled>Áp dụng profile</button></div></footer>
+        <div id="profiles-preview" class="preview" hidden></div>
+      </section>
+      <section id="system-view" class="view-panel" aria-labelledby="system-title" hidden><h2 id="system-title">Hệ thống</h2>
+        <p>Thiết bị → Northflank → Sift → AdGuard Home → Upstream DNS. Cloudflare chỉ quản trị.</p>
+        <label for="main-doh">URL DoH mặc định</label><div class="input-row"><input id="main-doh" readonly><button class="button" id="copy-main-doh" type="button">Sao chép URL</button></div>
+        <dl class="system-facts"><div><dt>Ghi xuống engine</dt><dd id="system-writes">—</dd></div><div><dt>Cho phép tự phục hồi</dt><dd id="system-restore">—</dd></div><div><dt>Bản rule đã duyệt</dt><dd id="system-rule-revision">—</dd></div><div><dt>Bản profile đã duyệt</dt><dd id="system-profile-revision">—</dd></div></dl>
+        <p class="help">D1 chỉ lưu cấu hình, revision và tiến độ quản trị. Số đo bên dưới thuộc request gần nhất, không phải quota còn lại toàn tài khoản.</p>
+        <div class="system-actions"><button class="button" id="import-engine-rules" type="button">Đọc rule từ engine vào nháp</button><button class="button" id="export-config" type="button">Tải bản cấu hình JSON</button><button class="button" id="restore-config" type="button">Khôi phục bản đã duyệt</button></div>
+        <p class="help">Khôi phục không áp dụng bản nháp chưa duyệt. Thao tác qua hai engine có kiểm tra và hoàn tác bù, không phải transaction nguyên tử.</p>
+      </section>
+      <section id="job-panel" class="view-panel" aria-labelledby="job-title" hidden><h2 id="job-title">Tiến độ đồng bộ profile</h2><p id="job-text" role="status"></p><progress id="job-progress" max="1" value="0"></progress><div class="actions"><button class="button" id="job-resume" type="button">Tiếp tục</button><button class="button" id="job-pause" type="button">Dừng chạy tiếp trên tab</button><button class="button danger" id="job-cancel" type="button">Hoàn tác tác vụ</button></div><p class="help">Tiến độ được lưu trước khi ghi. Đóng tab không xóa tác vụ; lịch tự phục hồi có thể tiếp tục nó.</p></section>
+      <section class="meter" aria-labelledby="meter-title"><h2 id="meter-title">D1 / request gần nhất</h2><dl><div><dt>Dòng đọc</dt><dd id="meter-read">—</dd></div><div><dt>Dòng ghi</dt><dd id="meter-write">—</dd></div><div><dt>Lượt DB</dt><dd id="meter-calls">—</dd></div><div><dt>Metadata</dt><dd id="meter-complete">—</dd></div></dl></section>
+    </main>
+  </div>
+</body>
+</html>

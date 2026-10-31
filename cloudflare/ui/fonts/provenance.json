@@ -1,0 +1,24 @@
+{
+  "css_url": "https://fonts.googleapis.com/css2?family=Assistant:wght@400;600;700&display=swap",
+  "license_url": "https://raw.githubusercontent.com/google/fonts/main/ofl/assistant/OFL.txt",
+  "files": [
+    {
+      "file": "assistant-0.ttf",
+      "url": "https://fonts.gstatic.com/s/assistant/v24/2sDPZGJYnIjSi6H75xkZZE1I0yCmYzzQtuZnEGE.ttf",
+      "sha256": "7db29a71f35e1b3cd9168e69ecba50d2f9f1fddee3e4e9dd727166234c15d3cb",
+      "bytes": 47696
+    },
+    {
+      "file": "assistant-1.ttf",
+      "url": "https://fonts.gstatic.com/s/assistant/v24/2sDPZGJYnIjSi6H75xkZZE1I0yCmYzzQtjhgEGE.ttf",
+      "sha256": "502ea2288f0fad5217045d5373e018908f93a9622babe40203a0107e6c53168e",
+      "bytes": 47716
+    },
+    {
+      "file": "assistant-2.ttf",
+      "url": "https://fonts.gstatic.com/s/assistant/v24/2sDPZGJYnIjSi6H75xkZZE1I0yCmYzzQtgFgEGE.ttf",
+      "sha256": "93ecab56b243eea4f4f2a890bc340341042898f484f46b9919c365017942d153",
+      "bytes": 47644
+    }
+  ]
+}

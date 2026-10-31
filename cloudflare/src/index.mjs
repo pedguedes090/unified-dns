@@ -5,6 +5,7 @@ import { previewProfiles } from './profiles.mjs';
 import { reconcile } from './reconcile.mjs';
 import {startProfileJob,stepProfileJob,cancelProfileJob,jobSummary} from './profile-jobs.mjs';
 import {meterD1} from './d1-meter.mjs';
+import {serveUI} from './ui.mjs';
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
 async function authorized(request, token) {
@@ -38,6 +39,7 @@ export async function bodyJSON(request, timeoutMs = 5000) {
 }
 export async function handle(request, env, fetcher = fetch) {
   const phone=servePhoneSetup(request);if(phone)return phone;
+  const page=serveUI(request);if(page)return page;
   const context={};
   const response=await handleCore(request,env,fetcher,context);
   if(!context.meter)return response;
